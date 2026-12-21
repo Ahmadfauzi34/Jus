@@ -1,0 +1,6 @@
+{
+  "name": "GitHub MCP Vercel",
+  "description": "Server MCP GitHub siap deploy ke Vercel dengan pengelolaan token aman melalui Environment Variables dan konsol pengujian JSON-RPC.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
