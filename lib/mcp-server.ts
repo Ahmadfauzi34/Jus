@@ -10,6 +10,11 @@ import {
   GitHubToolError,
   parseAllowedRepos,
 } from './github';
+import {
+  getCanonicalAppUrl,
+  getOAuthConfigStatus,
+  verifyAccessToken,
+} from './oauth-mcp';
 
 export type JsonRpcId = string | number | null;
 
@@ -40,6 +45,10 @@ export interface ServerEnvSummary {
   status: 'siap' | 'perlu_konfigurasi';
   githubTokenConfigured: boolean;
   mcpApiKeyConfigured: boolean;
+  githubClientIdConfigured: boolean;
+  githubClientSecretConfigured: boolean;
+  oauthSigningSecretConfigured: boolean;
+  oauthReady: boolean;
   allowedReposCount: number;
   allowedRepos: string[];
   serverName: string;
@@ -54,11 +63,16 @@ export function getServerEnvSummary(
   const githubTokenConfigured = Boolean((env.GITHUB_TOKEN ?? '').trim());
   const mcpApiKeyConfigured = Boolean((env.MCP_API_KEY ?? '').trim());
   const allowedRepos = parseAllowedRepos(env.GITHUB_ALLOWED_REPOS);
+  const oauth = getOAuthConfigStatus(env);
 
   return {
-    status: githubTokenConfigured ? 'siap' : 'perlu_konfigurasi',
+    status: githubTokenConfigured || oauth.oauthReady ? 'siap' : 'perlu_konfigurasi',
     githubTokenConfigured,
     mcpApiKeyConfigured,
+    githubClientIdConfigured: oauth.githubClientIdConfigured,
+    githubClientSecretConfigured: oauth.githubClientSecretConfigured,
+    oauthSigningSecretConfigured: oauth.signingSecretConfigured,
+    oauthReady: oauth.oauthReady,
     allowedReposCount: allowedRepos.length,
     allowedRepos,
     serverName: MCP_SERVER_INFO.name,
@@ -111,6 +125,88 @@ export function verifyMcpBearerAuth(
   }
 
   return { authorized: true, required: true };
+}
+
+export interface McpAuthResult {
+  authorized: boolean;
+  authMode: 'oauth' | 'api_key' | 'open';
+  githubTokenOverride?: string;
+  userLogin?: string;
+  scope?: string;
+  reason?: string;
+}
+
+export function buildWwwAuthenticateHeader(baseUrl?: string): string {
+  const base = (baseUrl ?? getCanonicalAppUrl()).replace(/\/+$/, '');
+  return `Bearer realm="github-mcp-vercel", resource_metadata="${base}/.well-known/oauth-protected-resource"`;
+}
+
+export function verifyMcpRequestAuth(
+  headers: Headers,
+  options?: {
+    expectedApiKey?: string;
+    oauthSigningSecret?: string;
+    oauthEnabled?: boolean;
+  }
+): McpAuthResult {
+  const authHeader = headers.get('authorization') ?? '';
+  const apiKeyHeader = headers.get('x-api-key') ?? '';
+  const bearer = authHeader.toLowerCase().startsWith('bearer ')
+    ? authHeader.slice(7).trim()
+    : '';
+  const candidate = bearer || apiKeyHeader.trim();
+
+  // 1. Check OAuth 2.1 encrypted access token (at.*)
+  if (candidate.startsWith('at.')) {
+    const tokenPayload = verifyAccessToken(candidate, options?.oauthSigningSecret);
+    if (!tokenPayload) {
+      return {
+        authorized: false,
+        authMode: 'oauth',
+        reason: 'Access token OAuth tidak valid atau sudah kedaluwarsa.',
+      };
+    }
+    return {
+      authorized: true,
+      authMode: 'oauth',
+      githubTokenOverride: tokenPayload.github_token,
+      userLogin: tokenPayload.sub,
+      scope: tokenPayload.scope,
+    };
+  }
+
+  // 2. Check static MCP_API_KEY (backward compatibility for Cursor / CLI)
+  const secret = (options?.expectedApiKey ?? process.env.MCP_API_KEY ?? '').trim();
+  if (secret) {
+    if (!candidate) {
+      return {
+        authorized: false,
+        authMode: 'api_key',
+        reason: 'Autentikasi diperlukan (OAuth 2.1 Bearer token atau MCP_API_KEY).',
+      };
+    }
+    if (!safeEqualString(candidate, secret)) {
+      return {
+        authorized: false,
+        authMode: 'api_key',
+        reason: 'Token Bearer tidak valid.',
+      };
+    }
+    return { authorized: true, authMode: 'api_key' };
+  }
+
+  // 3. If OAuth is configured without static MCP_API_KEY, require OAuth token
+  const oauthReady =
+    options?.oauthEnabled ?? getOAuthConfigStatus().oauthReady;
+  if (oauthReady) {
+    return {
+      authorized: false,
+      authMode: 'oauth',
+      reason: 'Autentikasi OAuth 2.1 diperlukan.',
+    };
+  }
+
+  return { authorized: true, authMode: 'open' };
 }
 
 export function getCorsHeaders(requestOrigin: string | null): Record<string, string> {

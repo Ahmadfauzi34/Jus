@@ -1,9 +1,11 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { executeGitHubTool } from '@/lib/github';
 import {
+  buildWwwAuthenticateHeader,
   getCorsHeaders,
   getServerEnvSummary,
   handleMcpPayload,
-  verifyMcpBearerAuth,
+  verifyMcpRequestAuth,
 } from '@/lib/mcp-server';
 import { MCP_SERVER_INFO, MCP_TOOLS } from '@/lib/mcp-tools';
 
@@ -31,8 +33,9 @@ export async function GET(req: NextRequest) {
       protocolVersion: MCP_SERVER_INFO.protocolVersion,
       transport: 'streamable-http',
       endpoint: '/api/mcp',
+      oauthReady: summary.oauthReady,
       githubTokenConfigured: summary.githubTokenConfigured,
-      authRequired: summary.mcpApiKeyConfigured,
+      authRequired: summary.mcpApiKeyConfigured || summary.oauthReady,
       toolCount: MCP_TOOLS.length,
       tools: MCP_TOOLS.map((tool) => tool.name),
     },
@@ -50,7 +53,7 @@ export async function POST(req: NextRequest) {
   const origin = req.headers.get('origin');
   const corsHeaders = getCorsHeaders(origin);
 
-  const auth = verifyMcpBearerAuth(req.headers);
+  const auth = verifyMcpRequestAuth(req.headers);
   if (!auth.authorized) {
     return NextResponse.json(
       {
@@ -65,7 +68,7 @@ export async function POST(req: NextRequest) {
         status: 401,
         headers: {
           'Cache-Control': 'no-store',
-          'WWW-Authenticate': 'Bearer',
+          'WWW-Authenticate': buildWwwAuthenticateHeader(),
           ...corsHeaders,
         },
       }
@@ -114,7 +117,10 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  const response = await handleMcpPayload(payload);
+  const executor = (toolName: string, args: Record<string, unknown>) =>
+    executeGitHubTool(toolName, args, auth.githubTokenOverride);
+
+  const response = await handleMcpPayload(payload, executor);
   if (response === null) {
     return new NextResponse(null, {
       status: 202,

@@ -148,12 +148,13 @@ async function githubRequest<T>(
     method?: 'GET' | 'POST';
     body?: Record<string, unknown>;
     searchParams?: Record<string, string | number | undefined>;
+    tokenOverride?: string;
   } = {}
 ): Promise<GitHubFetchResult<T>> {
-  const token = getConfiguredGitHubToken();
+  const token = (options.tokenOverride ?? '').trim() || getConfiguredGitHubToken();
   if (!token) {
     throw new GitHubToolError(
-      'GITHUB_TOKEN belum dipasang di Environment Variables server. Tambahkan GITHUB_TOKEN di Vercel Project Settings > Environment Variables lalu lakukan redeploy.',
+      'Token GitHub belum tersedia. Hubungkan lewat OAuth atau pasang GITHUB_TOKEN di Vercel Environment Variables lalu lakukan redeploy.',
       503,
       'MISSING_GITHUB_TOKEN'
     );
@@ -258,7 +259,7 @@ async function githubRequest<T>(
   }
 }
 
-export async function verifyGitHubTokenConnection() {
+export async function verifyGitHubTokenConnection(tokenOverride?: string) {
   const result = await githubRequest<{
     login: string;
     name: string | null;
@@ -266,7 +267,7 @@ export async function verifyGitHubTokenConnection() {
     public_repos: number;
     total_private_repos?: number;
     plan?: { name?: string };
-  }>('/user');
+  }>('/user', { tokenOverride });
 
   return {
     login: result.data.login,
@@ -282,11 +283,12 @@ export async function verifyGitHubTokenConnection() {
 
 export async function executeGitHubTool(
   toolName: string,
-  args: Record<string, unknown>
+  args: Record<string, unknown>,
+  tokenOverride?: string
 ): Promise<unknown> {
   switch (toolName) {
     case 'get_authenticated_user': {
-      return await verifyGitHubTokenConnection();
+      return await verifyGitHubTokenConnection(tokenOverride);
     }
 
     case 'list_repositories': {
@@ -316,6 +318,7 @@ export async function executeGitHubTool(
         }>
       >('/user/repos', {
         searchParams: { visibility, sort, per_page: perPage },
+        tokenOverride,
       });
 
       const allowlist = parseAllowedRepos();
@@ -359,7 +362,9 @@ export async function executeGitHubTool(
         default_branch: string;
         topics?: string[];
         updated_at: string;
-      }>(`/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`);
+      }>(`/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`, {
+        tokenOverride,
+      });
 
       return {
         id: data.id,
@@ -400,6 +405,7 @@ export async function executeGitHubTool(
         }>;
       }>('/search/repositories', {
         searchParams: { q: query, per_page: perPage },
+        tokenOverride,
       });
 
       return {
@@ -445,6 +451,7 @@ export async function executeGitHubTool(
           }
       >(endpoint, {
         searchParams: ref ? { ref } : undefined,
+        tokenOverride,
       });
 
       if (Array.isArray(data)) {
@@ -511,6 +518,7 @@ export async function executeGitHubTool(
         }>
       >(`/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/issues`, {
         searchParams: { state, per_page: perPage },
+        tokenOverride,
       });
 
       const issuesOnly = data.filter((item) => !item.pull_request);
@@ -562,6 +570,7 @@ export async function executeGitHubTool(
           ...(body !== undefined ? { body } : {}),
           ...(labels && labels.length > 0 ? { labels } : {}),
         },
+        tokenOverride,
       });
 
       return {
@@ -594,6 +603,7 @@ export async function executeGitHubTool(
         }>
       >(`/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/pulls`, {
         searchParams: { state, per_page: perPage },
+        tokenOverride,
       });
 
       return {
